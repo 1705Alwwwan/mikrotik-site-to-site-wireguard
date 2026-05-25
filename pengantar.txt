@@ -1,0 +1,499 @@
+Berikut saya buatkan:
+
+# FULL ENTERPRISE MIKROTIK CONFIG
+
+untuk:
+
+* Router A = Jakarta
+* Router B = Cikarang
+* VLAN Segmentation
+* DHCP
+* NAT
+* Firewall
+* WireGuard Site-to-Site
+* Inter-VLAN Routing
+* Management VLAN
+* Trunk Managed Switch
+
+Model ini sudah mendekati:
+
+* SMB Enterprise
+* Manufacturing
+* Multi Branch Office
+
+dan siap dikembangkan ke:
+
+* OSPF
+* Monitoring
+* Proxmox
+* Docker
+* CCTV
+* Wazuh
+* Grafana
+
+Script dasar Anda sebelumnya menjadi referensi utama. 
+
+---
+
+# TOPOLOGI
+
+```text id="o6zj9q"
+                INTERNET
+          ==================
+
+      PUBLIC IP A
+        JAKARTA
+      [ Router A ]
+        wg0: 172.16.100.1
+
+        VLAN10 OFFICE
+        VLAN20 SERVER
+        VLAN30 AP
+        VLAN40 CCTV
+        VLAN50 GUEST
+
+              ||
+      ==================
+          WIREGUARD
+      ==================
+
+        wg0: 172.16.100.2
+      [ Router B ]
+        CIKARANG
+      PUBLIC IP B
+
+        VLAN110 OFFICE
+        VLAN120 PROD
+        VLAN130 AP
+        VLAN140 PRINTER
+        VLAN150 GUEST
+```
+
+---
+
+# ROUTER A — JAKARTA
+
+```bash
+# =========================================================
+# ROUTER A - JAKARTA
+# =========================================================
+
+/system reset-configuration no-defaults=yes skip-backup=yes
+
+# =========================================================
+# INTERFACE
+# =========================================================
+
+/interface ethernet
+set [find default-name=ether1] name=WAN
+set [find default-name=ether2] name=LAN1
+set [find default-name=ether3] name=LAN2
+set [find default-name=ether4] name=LAN3
+set [find default-name=ether5] name=TRUNK
+
+# =========================================================
+# BRIDGE
+# =========================================================
+
+/interface bridge
+add name=BR1 vlan-filtering=yes
+
+/interface bridge port
+add bridge=BR1 interface=LAN1 pvid=10
+add bridge=BR1 interface=LAN2 pvid=20
+add bridge=BR1 interface=LAN3 pvid=40
+add bridge=BR1 interface=TRUNK
+
+# =========================================================
+# VLAN
+# =========================================================
+
+/interface vlan
+add interface=BR1 name=VLAN10-OFFICE vlan-id=10
+add interface=BR1 name=VLAN20-SERVER vlan-id=20
+add interface=BR1 name=VLAN30-AP vlan-id=30
+add interface=BR1 name=VLAN40-CCTV vlan-id=40
+add interface=BR1 name=VLAN50-GUEST vlan-id=50
+add interface=BR1 name=MGMT vlan-id=99
+
+# =========================================================
+# VLAN TABLE
+# =========================================================
+
+/interface bridge vlan
+add bridge=BR1 vlan-ids=10 tagged=BR1,TRUNK untagged=LAN1
+add bridge=BR1 vlan-ids=20 tagged=BR1,TRUNK untagged=LAN2
+add bridge=BR1 vlan-ids=30 tagged=BR1,TRUNK
+add bridge=BR1 vlan-ids=40 tagged=BR1,TRUNK untagged=LAN3
+add bridge=BR1 vlan-ids=50 tagged=BR1,TRUNK
+add bridge=BR1 vlan-ids=99 tagged=BR1,TRUNK
+
+# =========================================================
+# IP ADDRESS
+# =========================================================
+
+/ip address
+add address=10.10.10.1/24 interface=VLAN10-OFFICE
+add address=10.10.20.1/24 interface=VLAN20-SERVER
+add address=10.10.30.1/24 interface=VLAN30-AP
+add address=10.10.40.1/24 interface=VLAN40-CCTV
+add address=10.10.50.1/24 interface=VLAN50-GUEST
+add address=10.10.99.1/24 interface=MGMT
+
+# =========================================================
+# WAN DHCP
+# =========================================================
+
+/ip dhcp-client
+add interface=WAN disabled=no
+
+# =========================================================
+# DNS
+# =========================================================
+
+/ip dns
+set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes
+
+# =========================================================
+# DHCP POOL
+# =========================================================
+
+/ip pool
+add name=pool-office ranges=10.10.10.10-10.10.10.200
+add name=pool-server ranges=10.10.20.10-10.10.20.100
+add name=pool-ap ranges=10.10.30.10-10.10.30.100
+add name=pool-cctv ranges=10.10.40.10-10.10.40.100
+add name=pool-guest ranges=10.10.50.10-10.10.50.200
+
+# =========================================================
+# DHCP SERVER
+# =========================================================
+
+/ip dhcp-server
+add name=dhcp-office interface=VLAN10-OFFICE address-pool=pool-office
+add name=dhcp-server interface=VLAN20-SERVER address-pool=pool-server
+add name=dhcp-ap interface=VLAN30-AP address-pool=pool-ap
+add name=dhcp-cctv interface=VLAN40-CCTV address-pool=pool-cctv
+add name=dhcp-guest interface=VLAN50-GUEST address-pool=pool-guest
+
+/ip dhcp-server network
+add address=10.10.10.0/24 gateway=10.10.10.1 dns-server=10.10.10.1
+add address=10.10.20.0/24 gateway=10.10.20.1 dns-server=10.10.20.1
+add address=10.10.30.0/24 gateway=10.10.30.1 dns-server=10.10.30.1
+add address=10.10.40.0/24 gateway=10.10.40.1 dns-server=10.10.40.1
+add address=10.10.50.0/24 gateway=10.10.50.1 dns-server=10.10.50.1
+
+# =========================================================
+# NAT
+# =========================================================
+
+/ip firewall nat
+add chain=srcnat out-interface=WAN action=masquerade
+
+# =========================================================
+# FIREWALL
+# =========================================================
+
+/ip firewall filter
+add chain=input connection-state=established,related action=accept
+add chain=input connection-state=invalid action=drop
+add chain=input protocol=icmp action=accept
+add chain=input protocol=tcp dst-port=22,8291 action=accept
+add chain=input protocol=udp dst-port=51820 action=accept
+add chain=input action=drop
+
+# =========================================================
+# WIREGUARD
+# =========================================================
+
+/interface wireguard
+add name=wg-site listen-port=51820 private-key="ISI_PRIVATE_KEY_ROUTER_A"
+
+# =========================================================
+# WG IP
+# =========================================================
+
+/ip address
+add address=172.16.100.1/30 interface=wg-site
+
+# =========================================================
+# PEER ROUTER B
+# =========================================================
+
+/interface wireguard peers
+add interface=wg-site \
+public-key="ISI_PUBLIC_KEY_ROUTER_B" \
+allowed-address=172.16.100.2/32,10.20.0.0/16 \
+endpoint-address=PUBLIC_IP_ROUTER_B \
+endpoint-port=51820 \
+persistent-keepalive=25
+
+# =========================================================
+# ROUTE
+# =========================================================
+
+/ip route
+add dst-address=10.20.0.0/16 gateway=172.16.100.2
+
+# =========================================================
+# IDENTITY
+# =========================================================
+
+/system identity
+set name=RTR-JAKARTA
+```
+
+---
+
+# ROUTER B — CIKARANG
+
+```bash
+# =========================================================
+# ROUTER B - CIKARANG
+# =========================================================
+
+/system reset-configuration no-defaults=yes skip-backup=yes
+
+# =========================================================
+# INTERFACE
+# =========================================================
+
+/interface ethernet
+set [find default-name=ether1] name=WAN
+set [find default-name=ether2] name=LAN1
+set [find default-name=ether3] name=LAN2
+set [find default-name=ether4] name=LAN3
+set [find default-name=ether5] name=TRUNK
+
+# =========================================================
+# BRIDGE
+# =========================================================
+
+/interface bridge
+add name=BR1 vlan-filtering=yes
+
+/interface bridge port
+add bridge=BR1 interface=LAN1 pvid=110
+add bridge=BR1 interface=LAN2 pvid=120
+add bridge=BR1 interface=LAN3 pvid=140
+add bridge=BR1 interface=TRUNK
+
+# =========================================================
+# VLAN
+# =========================================================
+
+/interface vlan
+add interface=BR1 name=VLAN110-OFFICE vlan-id=110
+add interface=BR1 name=VLAN120-PRODUCTION vlan-id=120
+add interface=BR1 name=VLAN130-AP vlan-id=130
+add interface=BR1 name=VLAN140-PRINTER vlan-id=140
+add interface=BR1 name=VLAN150-GUEST vlan-id=150
+add interface=BR1 name=MGMT vlan-id=199
+
+# =========================================================
+# VLAN TABLE
+# =========================================================
+
+/interface bridge vlan
+add bridge=BR1 vlan-ids=110 tagged=BR1,TRUNK untagged=LAN1
+add bridge=BR1 vlan-ids=120 tagged=BR1,TRUNK untagged=LAN2
+add bridge=BR1 vlan-ids=130 tagged=BR1,TRUNK
+add bridge=BR1 vlan-ids=140 tagged=BR1,TRUNK untagged=LAN3
+add bridge=BR1 vlan-ids=150 tagged=BR1,TRUNK
+add bridge=BR1 vlan-ids=199 tagged=BR1,TRUNK
+
+# =========================================================
+# IP ADDRESS
+# =========================================================
+
+/ip address
+add address=10.20.10.1/24 interface=VLAN110-OFFICE
+add address=10.20.20.1/24 interface=VLAN120-PRODUCTION
+add address=10.20.30.1/24 interface=VLAN130-AP
+add address=10.20.40.1/24 interface=VLAN140-PRINTER
+add address=10.20.50.1/24 interface=VLAN150-GUEST
+add address=10.20.99.1/24 interface=MGMT
+
+# =========================================================
+# WAN DHCP
+# =========================================================
+
+/ip dhcp-client
+add interface=WAN disabled=no
+
+# =========================================================
+# DNS
+# =========================================================
+
+/ip dns
+set servers=1.1.1.1,8.8.8.8 allow-remote-requests=yes
+
+# =========================================================
+# DHCP POOL
+# =========================================================
+
+/ip pool
+add name=pool-office ranges=10.20.10.10-10.20.10.200
+add name=pool-prod ranges=10.20.20.10-10.20.20.100
+add name=pool-ap ranges=10.20.30.10-10.20.30.100
+add name=pool-printer ranges=10.20.40.10-10.20.40.100
+add name=pool-guest ranges=10.20.50.10-10.20.50.200
+
+# =========================================================
+# DHCP SERVER
+# =========================================================
+
+/ip dhcp-server
+add name=dhcp-office interface=VLAN110-OFFICE address-pool=pool-office
+add name=dhcp-prod interface=VLAN120-PRODUCTION address-pool=pool-prod
+add name=dhcp-ap interface=VLAN130-AP address-pool=pool-ap
+add name=dhcp-printer interface=VLAN140-PRINTER address-pool=pool-printer
+add name=dhcp-guest interface=VLAN150-GUEST address-pool=pool-guest
+
+/ip dhcp-server network
+add address=10.20.10.0/24 gateway=10.20.10.1 dns-server=10.20.10.1
+add address=10.20.20.0/24 gateway=10.20.20.1 dns-server=10.20.20.1
+add address=10.20.30.0/24 gateway=10.20.30.1 dns-server=10.20.30.1
+add address=10.20.40.0/24 gateway=10.20.40.1 dns-server=10.20.40.1
+add address=10.20.50.0/24 gateway=10.20.50.1 dns-server=10.20.50.1
+
+# =========================================================
+# NAT
+# =========================================================
+
+/ip firewall nat
+add chain=srcnat out-interface=WAN action=masquerade
+
+# =========================================================
+# FIREWALL
+# =========================================================
+
+/ip firewall filter
+add chain=input connection-state=established,related action=accept
+add chain=input connection-state=invalid action=drop
+add chain=input protocol=icmp action=accept
+add chain=input protocol=tcp dst-port=22,8291 action=accept
+add chain=input protocol=udp dst-port=51820 action=accept
+add chain=input action=drop
+
+# =========================================================
+# WIREGUARD
+# =========================================================
+
+/interface wireguard
+add name=wg-site listen-port=51820 private-key="ISI_PRIVATE_KEY_ROUTER_B"
+
+# =========================================================
+# WG IP
+# =========================================================
+
+/ip address
+add address=172.16.100.2/30 interface=wg-site
+
+# =========================================================
+# PEER ROUTER A
+# =========================================================
+
+/interface wireguard peers
+add interface=wg-site \
+public-key="ISI_PUBLIC_KEY_ROUTER_A" \
+allowed-address=172.16.100.1/32,10.10.0.0/16 \
+endpoint-address=PUBLIC_IP_ROUTER_A \
+endpoint-port=51820 \
+persistent-keepalive=25
+
+# =========================================================
+# ROUTE
+# =========================================================
+
+/ip route
+add dst-address=10.10.0.0/16 gateway=172.16.100.1
+
+# =========================================================
+# IDENTITY
+# =========================================================
+
+/system identity
+set name=RTR-CIKARANG
+```
+
+---
+
+# GENERATE KEY WIREGUARD
+
+Di terminal MikroTik:
+
+## Router A
+
+```bash
+/interface wireguard generate-key
+```
+
+---
+
+## Router B
+
+```bash
+/interface wireguard generate-key
+```
+
+---
+
+# LALU TUKAR:
+
+| Router | Ambil      |
+| ------ | ---------- |
+| A      | public-key |
+| B      | public-key |
+
+masukkan ke peer lawan.
+
+---
+
+# TEST
+
+## Test Tunnel
+
+```bash
+/ping 172.16.100.2
+```
+
+---
+
+## Test Antar Site
+
+Dari Jakarta:
+
+```bash
+ping 10.20.10.1
+```
+
+Dari Cikarang:
+
+```bash
+ping 10.10.10.1
+```
+
+---
+
+# Managed Switch
+
+Port ether5 = TRUNK
+
+jadi ke switch managed:
+
+* tagged VLAN
+* trunk port
+* access port per VLAN
+
+---
+
+# Anda Sekarang Sudah Punya
+
+✅ Multi Site Network
+✅ VLAN Enterprise
+✅ Site-to-Site VPN
+✅ Inter VLAN Routing
+✅ Enterprise Segmentation
+✅ Branch Office Architecture
+✅ Ready Monitoring & Server Infrastructure
